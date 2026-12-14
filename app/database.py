@@ -100,6 +100,17 @@ def upsert_cinemas(cinemas: list[dict[str, Any]], updated_at: str) -> None:
 def upsert_movies(movies_with_cities: list[tuple[dict[str, Any], list[str]]], updated_at: str) -> None:
     with _connect() as conn:
         for movie, cities in movies_with_cities:
+            existing = conn.execute(
+                "SELECT cities_json, payload_json FROM movies WHERE id = ?",
+                (movie["id"],),
+            ).fetchone()
+            merged_cities = set(cities)
+            merged_movie = dict(movie)
+            if existing:
+                merged_cities.update(json.loads(existing["cities_json"]))
+                old_movie = json.loads(existing["payload_json"])
+                if old_movie.get("status") == "NOW_SHOWING" and merged_movie.get("status") == "COMING_SOON":
+                    merged_movie["status"] = "NOW_SHOWING"
             conn.execute(
                 """
                 INSERT INTO movies (id, cities_json, payload_json, updated_at)
@@ -110,9 +121,9 @@ def upsert_movies(movies_with_cities: list[tuple[dict[str, Any], list[str]]], up
                     updated_at=excluded.updated_at
                 """,
                 (
-                    movie["id"],
-                    json.dumps(sorted(set(cities))),
-                    json.dumps(movie, ensure_ascii=False),
+                    merged_movie["id"],
+                    json.dumps(sorted(merged_cities)),
+                    json.dumps(merged_movie, ensure_ascii=False),
                     updated_at,
                 ),
             )

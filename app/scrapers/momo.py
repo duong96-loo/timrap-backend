@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 
 import httpx
 from bs4 import BeautifulSoup
 
 from app.config import settings
-from app.scrapers.base import DEFAULT_HEADERS, ScrapeBatch, slugify_id, today_date_id
+from app.scrapers.base import (
+    DEFAULT_HEADERS,
+    ScrapeBatch,
+    is_valid_movie_title,
+    slugify_id,
+    today_date_id,
+)
 from app.services.seat_service import build_deterministic_seat_map
 
 logger = logging.getLogger(__name__)
@@ -32,24 +37,24 @@ def parse_momo_html(html: str, date_id: str | None = None) -> ScrapeBatch:
         logger.debug("MoMo __NEXT_DATA__ JSON error: %s", exc)
         return batch
 
-    # Tìm đệ quy danh sách phim trong pageProps của MoMo
     page_props = data.get("props", {}).get("pageProps", {})
     found_movies = _find_movie_dicts(page_props)
     seen: set[str] = set()
 
     for raw in found_movies:
-        title = raw.get("Title") or raw.get("title") or raw.get("Name") or raw.get("name")
-        if not title or not isinstance(title, str):
+        title = raw.get("Title") or raw.get("title") or raw.get("MovieName")
+        if not is_valid_movie_title(title if isinstance(title, str) else None):
             continue
-        movie_id = f"mov-{slugify_id(title)}"
+        title_clean = str(title).strip()
+        movie_id = f"mov-{slugify_id(title_clean)}"
         if movie_id in seen:
             continue
         seen.add(movie_id)
 
         movie = {
             "id": movie_id,
-            "title": title.strip(),
-            "originalTitle": raw.get("OriginalTitle") or title.strip(),
+            "title": title_clean,
+            "originalTitle": raw.get("OriginalTitle") or title_clean,
             "posterUrl": raw.get("GraphicUrl") or raw.get("BannerUrl") or raw.get("posterUrl"),
             "genres": [g.strip() for g in str(raw.get("CategoryName") or "Phim rạp").split(",") if g.strip()],
             "durationMinutes": int(raw.get("Duration") or 110),
@@ -60,7 +65,6 @@ def parse_momo_html(html: str, date_id: str | None = None) -> ScrapeBatch:
         }
         batch.movies.append((movie, ["HN", "HCMC"]))
 
-        # Tạo suất chiếu chuẩn hóa cho các rạp đại diện nếu nguồn chưa trả mảng showtime chi tiết
         for cinema_id, chain, city, price, slots in [
             ("cgv-vincom-ba-trieu", "CGV", "HN", 105000, ["18:40", "20:15", "21:30"]),
             ("cgv-vincom-dong-khoi", "CGV", "HCMC", 110000, ["19:00", "20:30", "21:45"]),
@@ -96,10 +100,13 @@ def _find_movie_dicts(node: object, depth: int = 0) -> list[dict]:
     found: list[dict] = []
     if isinstance(node, list):
         for item in node:
-            if isinstance(item, dict) and any(k in item for k in ("Title", "GraphicUrl", "ApiRating")):
-                found.append(item)
-            else:
-                found.extend(_find_movie_dicts(item, depth + 1))
+            if isinstance(item, dict):
+                has_title = any(isinstance(item.get(k), str) for k in ("Title", "MovieName"))
+                has_movie_meta = any(k in item for k in ("Duration", "ApiRating", "GraphicUrl", "CategoryName"))
+                if has_title and has_movie_meta:
+                    found.append(item)
+                    continue
+            found.extend(_find_movie_dicts(item, depth + 1))
     elif isinstance(node, dict):
         for val in node.values():
             found.extend(_find_movie_dicts(val, depth + 1))

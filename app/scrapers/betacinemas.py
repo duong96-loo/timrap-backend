@@ -9,30 +9,56 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.config import settings
-from app.scrapers.base import DEFAULT_HEADERS, ScrapeBatch, slugify_id, today_date_id
+from app.scrapers.base import (
+    DEFAULT_HEADERS,
+    ScrapeBatch,
+    is_valid_movie_title,
+    slugify_id,
+    today_date_id,
+)
 from app.services.seat_service import build_deterministic_seat_map
 
 logger = logging.getLogger(__name__)
 BETA_SCHEDULE_URL = "https://www.betacinemas.vn/lich-chieu.htm"
 
 
-def parse_beta_html(html: str, date_id: str | None = None, cinema_id: str = "beta-my-dinh", city: str = "HN") -> ScrapeBatch:
+def parse_beta_html(
+    html: str,
+    date_id: str | None = None,
+    cinema_id: str = "beta-my-dinh",
+    city: str = "HN",
+) -> ScrapeBatch:
     batch = ScrapeBatch(source_name="beta")
     active_date_id = date_id or today_date_id()
     soup = BeautifulSoup(html, "lxml")
 
+    for tag in soup.find_all(["header", "nav", "footer", "aside"]):
+        tag.decompose()
+
     time_pattern = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+    duration_pattern = re.compile(r"(\d{2,3})\s*phút", re.IGNORECASE)
+    film_href_pattern = re.compile(r"chi-tiet-phim|film|movie", re.IGNORECASE)
     seen_movies: set[str] = set()
 
-    for card in soup.select(".row, .film-info, .movie-item, article"):
-        title_el = card.find(["h3", "h2", "h4"])
-        if not title_el:
-            continue
-        title = title_el.get_text(" ", strip=True)
-        if not title or len(title) < 2 or len(title) > 120:
+    # Chỉ chọn đúng khối thẻ phim, bỏ qua .row chung chung dễ dính banner/header
+    for card in soup.select(".film-info, .movie-item, .film-item, article"):
+        if len(card.find_all(["h2", "h3", "h4"])) > 3:
             continue
 
         text = card.get_text(" ", strip=True)
+        if len(text) < 15 or len(text) > 1200:
+            continue
+
+        has_film_link = bool(card.find("a", href=film_href_pattern))
+        dur_match = duration_pattern.search(text)
+        if not (has_film_link or dur_match):
+            continue
+
+        title_el = card.find(["h3", "h2", "h4"]) or card.find("a", href=film_href_pattern)
+        title = title_el.get_text(" ", strip=True) if title_el else ""
+        if not is_valid_movie_title(title):
+            continue
+
         times = sorted(set(f"{h.zfill(2)}:{m}" for h, m in time_pattern.findall(text)))
         if not times:
             continue
@@ -50,7 +76,7 @@ def parse_beta_html(html: str, date_id: str | None = None, cinema_id: str = "bet
                         "originalTitle": title,
                         "posterUrl": poster,
                         "genres": ["Phim chiếu rạp"],
-                        "durationMinutes": 115,
+                        "durationMinutes": int(dur_match.group(1)) if dur_match else 115,
                         "ageRating": "T13",
                         "status": "NOW_SHOWING",
                         "source": "beta_live",

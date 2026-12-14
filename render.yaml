@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: timrap-api
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: ENABLE_LIVE_SCRAPING
+        value: "true"
+      - key: SCRAPE_INTERVAL_MINUTES
+        value: "20"
+      - key: SEAT_CACHE_TTL_SECONDS
+        value: "45"
+      - key: SYNC_API_KEY
+        generateValue: true

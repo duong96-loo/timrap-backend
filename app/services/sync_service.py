@@ -127,10 +127,12 @@ async def run_sync_job() -> dict:
             return_exceptions=False,
         )
         for batch in batches:
-            if batch.live_success and batch.showtimes:
-                any_live_success = True
+            if batch.movies:
                 upsert_movies(batch.movies, now_iso)
-                replace_showtimes_for_source(f"{batch.source_name}_", batch.showtimes, now_iso)
+            if batch.live_success and (batch.showtimes or batch.movies):
+                any_live_success = True
+                if batch.showtimes:
+                    replace_showtimes_for_source(f"{batch.source_name}_", batch.showtimes, now_iso)
                 sources_report[batch.source_name] = {
                     "status": "live_ok",
                     "movies": len(batch.movies),

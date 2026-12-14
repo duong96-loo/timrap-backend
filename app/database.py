@@ -8,6 +8,17 @@ from typing import Any
 from app.config import settings
 
 
+def normalize_city(city: str) -> str:
+    raw = (city or "HCMC").strip().upper()
+    if raw in ("HN", "HANOI", "HA NOI", "HÀ NỘI"):
+        return "HN"
+    if raw in ("HCMC", "HCM", "HO CHI MINH", "HỒ CHÍ MINH", "TP.HCM", "TPHCM", "SG", "SAIGON"):
+        return "HCMC"
+    if raw in ("DN", "DANANG", "DA NANG", "ĐÀ NẴNG"):
+        return "DN"
+    return raw
+
+
 def _connect() -> sqlite3.Connection:
     db_path = Path(settings.database_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -136,7 +147,7 @@ def replace_showtimes_for_source(source_prefix: str, showtimes: list[dict[str, A
 
 
 def query_movies(city: str) -> list[dict[str, Any]]:
-    normalized = city.upper()
+    normalized = normalize_city(city)
     with _connect() as conn:
         rows = conn.execute("SELECT cities_json, payload_json FROM movies ORDER BY id").fetchall()
     result: list[dict[str, Any]] = []
@@ -148,13 +159,13 @@ def query_movies(city: str) -> list[dict[str, Any]]:
 
 
 def query_cinemas(city: str) -> list[dict[str, Any]]:
-    normalized = city.upper()
+    normalized = normalize_city(city)
     with _connect() as conn:
         if normalized == "ALL":
-            rows = conn.execute("SELECT payload_json FROM cinemas ORDER BY chain, name").fetchall()
+            rows = conn.execute("SELECT payload_json FROM cinemas ORDER BY chain, id").fetchall()
         else:
             rows = conn.execute(
-                "SELECT payload_json FROM cinemas WHERE city = ? ORDER BY chain, name",
+                "SELECT payload_json FROM cinemas WHERE city = ? ORDER BY chain, id",
                 (normalized,),
             ).fetchall()
     return [json.loads(row["payload_json"]) for row in rows]
@@ -166,7 +177,7 @@ def query_showtimes(
     movie_id: str | None = None,
     cinema_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    normalized = city.upper()
+    normalized = normalize_city(city)
     clauses: list[str] = []
     params: list[Any] = []
     if normalized != "ALL":

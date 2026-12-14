@@ -13,6 +13,7 @@ from app.database import (
     get_showtime_by_id,
     get_sync_state,
     init_db,
+    normalize_city,
     query_cinemas,
     query_movies,
     query_showtimes,
@@ -40,7 +41,6 @@ scheduler = AsyncIOScheduler(timezone=settings.timezone)
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    # Chạy đồng bộ nền ngay khi boot để server sẵn sàng mở port nhanh trên Cloud Run/Render
     asyncio.create_task(run_sync_job())
     scheduler.add_job(
         run_sync_job,
@@ -76,11 +76,16 @@ app.add_middleware(
 def _build_meta(city: str, count: int) -> ApiMeta:
     sync_state = get_sync_state("last_sync") or {}
     return ApiMeta(
-        city=city.upper(),
+        city=normalize_city(city),
         count=count,
         dataSource=sync_state.get("dataSource", "initializing"),
         lastSyncedAt=sync_state.get("updatedAt"),
     )
+
+
+@app.get("/")
+async def root():
+    return {"status": "ok", "service": settings.app_name, "docs": "/docs"}
 
 
 @app.get("/health")
@@ -94,26 +99,28 @@ async def health():
 
 
 @app.get("/v1/movies", response_model=MoviesResponse)
-async def list_movies(city: str = Query(default="HCMC", description="Mã thành phố: HN, HCMC hoặc ALL")):
+async def list_movies(city: str = Query(default="HCMC", description="Mã thành phố: HN, HANOI, HCMC hoặc ALL")):
     items = query_movies(city)
     return MoviesResponse(meta=_build_meta(city, len(items)), data=items)
 
 
 @app.get("/v1/cinemas", response_model=CinemasResponse)
-async def list_cinemas(city: str = Query(default="HCMC", description="Mã thành phố: HN, HCMC hoặc ALL")):
+async def list_cinemas(city: str = Query(default="HCMC", description="Mã thành phố: HN, HANOI, HCMC hoặc ALL")):
     items = query_cinemas(city)
     return CinemasResponse(meta=_build_meta(city, len(items)), data=items)
 
 
 @app.get("/v1/showtimes", response_model=ShowtimesResponse)
 async def list_showtimes(
-    city: str = Query(default="HCMC", description="Mã thành phố: HN, HCMC hoặc ALL"),
-    dateId: str | None = Query(default=None, description="Định dạng d_YYYYMMDD, VD d_20261213"),
+    city: str = Query(default="HCMC", description="Mã thành phố: HN, HANOI, HCMC hoặc ALL"),
+    dateId: str | None = Query(default=None, description="Định dạng d_YYYYMMDD, VD d_20261214"),
+    date: str | None = Query(default=None, description="Alias của dateId"),
     movieId: str | None = Query(default=None),
     cinemaId: str | None = Query(default=None),
     includeSeatMap: bool = Query(default=True, description="Trả kèm sơ đồ ghế ban đầu"),
 ):
-    items = query_showtimes(city=city, date_id=dateId, movie_id=movieId, cinema_id=cinemaId)
+    effective_date = dateId or date
+    items = query_showtimes(city=city, date_id=effective_date, movie_id=movieId, cinema_id=cinemaId)
     if not includeSeatMap:
         for item in items:
             item["initialSeatMap"] = None

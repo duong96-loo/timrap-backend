@@ -113,14 +113,30 @@ def parse_beta_html(
 async def scrape_beta() -> ScrapeBatch:
     batch = ScrapeBatch(source_name="beta")
     try:
-        async with httpx.AsyncClient(
-            headers=DEFAULT_HEADERS,
-            timeout=settings.http_timeout_seconds,
-            follow_redirects=True,
-        ) as client:
-            resp = await client.get(BETA_SCHEDULE_URL)
-            resp.raise_for_status()
-            return parse_beta_html(resp.text)
+        try:
+            async with httpx.AsyncClient(
+                headers=DEFAULT_HEADERS,
+                timeout=settings.http_timeout_seconds,
+                follow_redirects=True,
+            ) as client:
+                resp = await client.get(BETA_SCHEDULE_URL)
+                resp.raise_for_status()
+                batch = parse_beta_html(resp.text)
+                if batch.live_success:
+                    return batch
+        except Exception as exc:
+            logger.info("Beta httpx blocked/failed (%s) -> trying Playwright Chromium", exc)
+
+        if settings.enable_browser_scraping:
+            from app.scrapers.browser import fetch_rendered_page
+
+            rendered = await fetch_rendered_page(
+                BETA_SCHEDULE_URL,
+                wait_selector=".film-info, .movie-item, a[href*='chi-tiet-phim']",
+                settle_ms=settings.browser_settle_ms,
+            )
+            batch = parse_beta_html(rendered.html)
+        return batch
     except Exception as exc:
         logger.warning("Beta Cinemas live scrape failed: %s", exc)
         batch.error = str(exc)

@@ -1,8 +1,7 @@
-"""Bộ điều phối Cron Job: cào đa nguồn -> chuẩn hóa -> lưu SQLite -> fallback an toàn."""
+"""Bộ điều phối Cron Job: cào đa nguồn (tuần tự cho browser để tiết kiệm RAM) -> chuẩn hóa -> lưu SQLite."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -16,8 +15,9 @@ from app.database import (
     upsert_cinemas,
     upsert_movies,
 )
-from app.scrapers.base import format_date_id
+from app.scrapers.base import ScrapeBatch, format_date_id
 from app.scrapers.betacinemas import scrape_beta
+from app.scrapers.browser import ScrapeContext
 from app.scrapers.momo import scrape_momo
 from app.scrapers.ncc import scrape_ncc
 from app.services.seat_service import build_deterministic_seat_map
@@ -26,7 +26,6 @@ logger = logging.getLogger(__name__)
 
 
 def _seed_fallback_data(now: datetime) -> tuple[list[tuple[dict, list[str]]], list[dict]]:
-    """Dữ liệu mẫu chuẩn cấu trúc phòng trường hợp mới khởi động hoặc IP cloud bị chặn."""
     movies = [
         (
             {
@@ -58,26 +57,11 @@ def _seed_fallback_data(now: datetime) -> tuple[list[tuple[dict, list[str]]], li
             },
             ["HN", "HCMC"],
         ),
-        (
-            {
-                "id": "mov-trai-giam-hanh-phuc",
-                "title": "Trại Giam Hạnh Phúc",
-                "originalTitle": "Trai Giam Hanh Phuc",
-                "posterUrl": "https://chieuphimquocgia.com.vn/movies",
-                "genres": ["Tâm lý", "Tình cảm"],
-                "durationMinutes": 127,
-                "ageRating": "T16",
-                "status": "NOW_SHOWING",
-                "rating": 8.6,
-                "source": "seed_fallback",
-            },
-            ["HN", "HCMC"],
-        ),
     ]
 
     showtimes: list[dict] = []
-    time_slots = ["18:45", "19:30", "20:15", "21:10"]
-    for day_offset in range(0, 3):
+    time_slots = ["19:00", "20:15", "21:30"]
+    for day_offset in range(0, 2):
         date_id = format_date_id(now + timedelta(days=day_offset))
         for cinema in CINEMAS_CATALOG:
             base_price = 70000 if cinema["chain"] in ("NCC", "Beta") else 105000
@@ -113,19 +97,22 @@ async def run_sync_job() -> dict:
     now = datetime.now(ZoneInfo(settings.timezone))
     now_iso = now.isoformat()
 
-    # Luôn đảm bảo danh mục rạp & tọa độ GPS có trong SQLite
     upsert_cinemas(CINEMAS_CATALOG, now_iso)
 
     sources_report: dict[str, dict[str, int | str]] = {}
     any_live_success = False
 
     if settings.enable_live_scraping:
-        batches = await asyncio.gather(
-            scrape_ncc(),
-            scrape_beta(),
-            scrape_momo(),
-            return_exceptions=False,
-        )
+        ctx = ScrapeContext()
+        runners = [("ncc", scrape_ncc), ("beta", scrape_beta), ("momo", scrape_momo)]
+
+        async def _run_one(item) -> ScrapeBatch:
+            name, fn = item
+            if name != "ncc":
+                await ctx.polite_pause(1.0, 2.2)
+            return await fn()
+
+        batches: list[ScrapeBatch] = await ctx.each(runners, _run_one)
         for batch in batches:
             if batch.movies:
                 upsert_movies(batch.movies, now_iso)
@@ -148,7 +135,6 @@ async def run_sync_job() -> dict:
     else:
         sources_report["live_scraping"] = {"status": "disabled"}
 
-    # Nếu chưa có suất chiếu nào trong DB (lần chạy đầu hoặc nguồn ngoài chặn IP), nạp seed fallback
     if not any_live_success and not query_showtimes("ALL"):
         seed_movies, seed_showtimes = _seed_fallback_data(now)
         upsert_movies(seed_movies, now_iso)
